@@ -1,4 +1,4 @@
-FROM caddy:2.11.2-builder AS builder
+FROM caddy:2.11.9-builder AS builder
 
 # Caddy itself is built from the release tag matching the base image
 # (`CADDY_VERSION` is set by the builder image) with everything in patches/
@@ -14,10 +14,10 @@ RUN git clone --depth 1 --branch "$CADDY_VERSION" https://github.com/caddyserver
 # base's Caddy version means bumping the base in the same change.
 RUN xcaddy build \
     --replace github.com/caddyserver/caddy/v2=/caddy-src \
-    --with github.com/mholt/caddy-l4@v0.1.0 \
-    --with github.com/pberkel/caddy-storage-redis@v1.8.1 \
+    --with github.com/mholt/caddy-l4@v0.1.3 \
+    --with github.com/pberkel/caddy-storage-redis@v1.9.0 \
     --with github.com/mholt/caddy-ratelimit@v0.1.0
 
-FROM caddy:2.11.2
+FROM caddy:2.11.9
 
 COPY --from=builder /usr/bin/caddy /usr/bin/caddy
