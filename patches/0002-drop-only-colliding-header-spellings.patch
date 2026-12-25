@@ -1,0 +1,123 @@
+diff --git a/modules/caddyhttp/headeralias.go b/modules/caddyhttp/headeralias.go
+new file mode 100644
+index 0000000..2880840
+--- /dev/null
++++ b/modules/caddyhttp/headeralias.go
+@@ -0,0 +1,98 @@
++package caddyhttp
++
++import (
++	"net/http"
++	"strings"
++
++	"go.uber.org/zap"
++	"go.uber.org/zap/zapcore"
++)
++
++// protectedHeaderNames are the folded names (see foldHeaderName) of request
++// headers that a proxy sets or that a backend trusts a proxy to have set.
++var protectedHeaderNames = map[string]struct{}{
++	// the visitor's address
++	"x-real-ip":        {},
++	"cf-connecting-ip": {},
++	"true-client-ip":   {},
++
++	// the user an auth proxy signed in
++	"remote-user":   {},
++	"remote-groups": {},
++	"remote-name":   {},
++	"remote-email":  {},
++
++	// message framing and replay state, written by reverse_proxy
++	"content-length":    {},
++	"transfer-encoding": {},
++	"early-data":        {},
++}
++
++// protectedHeaderPrefixes protect every folded name that starts with one.
++var protectedHeaderPrefixes = []string{
++	"x-forwarded-",
++	"x-vagt-",
++}
++
++var headerSeparatorFolder = strings.NewReplacer("_", "-", ".", "-")
++
++// foldHeaderName maps every spelling that a CGI or PHP backend reads as one
++// variable to the same string. Those backends ignore case and turn '-' into
++// '_', and PHP also turns '.' into '_'.
++func foldHeaderName(name string) string {
++	return strings.ToLower(headerSeparatorFolder.Replace(name))
++}
++
++// isProtectedHeader reports whether folded is the folded name of a header
++// that only a proxy may set, or that this server reads the client IP from.
++func (s *Server) isProtectedHeader(folded string) bool {
++	if _, ok := protectedHeaderNames[folded]; ok {
++		return true
++	}
++	for _, prefix := range protectedHeaderPrefixes {
++		if strings.HasPrefix(folded, prefix) {
++			return true
++		}
++	}
++	for _, name := range s.ClientIPHeaders {
++		if foldHeaderName(name) == folded {
++			return true
++		}
++	}
++	return false
++}
++
++// dropCollidingHeaders deletes each header spelled with '_' or '.' that a
++// backend could mistake for another header: one that folds onto a protected
++// name, whether or not that name is present, and one that folds onto another
++// spelling in the same request. Spellings with only hyphens are never deleted.
++func (s *Server) dropCollidingHeaders(header http.Header) {
++	var aliases []string
++	for name := range header {
++		if strings.ContainsAny(name, "_.") {
++			aliases = append(aliases, name)
++		}
++	}
++	if len(aliases) == 0 {
++		return
++	}
++
++	// Counted before anything is deleted, so that of two aliases of one name
++	// both go, whichever is visited first.
++	spellings := make(map[string]int, len(header))
++	for name := range header {
++		spellings[foldHeaderName(name)]++
++	}
++
++	for _, name := range aliases {
++		folded := foldHeaderName(name)
++		if spellings[folded] == 1 && !s.isProtectedHeader(folded) {
++			continue
++		}
++		delete(header, name)
++
++		if c := s.logger.Check(zapcore.DebugLevel, "dropping header that collides with another name"); c != nil {
++			c.Write(zap.String("header", name))
++		}
++	}
++}
+diff --git a/modules/caddyhttp/server.go b/modules/caddyhttp/server.go
+index c3a19bb..b19cac0 100644
+--- a/modules/caddyhttp/server.go
++++ b/modules/caddyhttp/server.go
+@@ -843,6 +843,14 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) error {
+ 		}
+ 	}
+ 
++	// With neither allowlist set, only names that collide are dropped. Setting
++	// one selects the filter below, which drops every `_` and `.` name it does
++	// not list.
++	if len(s.ExpectedUnderscoreHeaders) == 0 && len(s.ExpectedDotHeaders) == 0 {
++		s.dropCollidingHeaders(r.Header)
++		return s.primaryHandlerChain.ServeHTTP(w, r)
++	}
++
+ 	// Drop headers whose names contain `_` or `.`: once FastCGI/CGI/FrankenPHP etc.
+ 	// rewrites `-` to `_` (and PHP additionally folds `.` to `_` when registering
+ 	// $_SERVER keys), an underscore or dot alias collides with the legitimate
