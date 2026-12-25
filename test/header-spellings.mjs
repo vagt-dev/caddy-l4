@@ -23,6 +23,13 @@ function ownAddress() {
 }
 
 function config(backend) {
+	const proxyToBackend = {
+		handler: "reverse_proxy",
+		// Docker can set HTTP_PROXY in the container, and Caddy would then send
+		// these requests to that proxy instead of the backend.
+		transport: { protocol: "http", network_proxy: { from: "none" } },
+		upstreams: [{ dial: backend }],
+	};
 	return {
 		admin: { listen: "0.0.0.0:2019", origins: [`${HOST}:2019`, ADMIN] },
 		apps: {
@@ -32,7 +39,7 @@ function config(backend) {
 						listen: [`:${SITE_PORT}`],
 						automatic_https: { disable: true },
 						client_ip_headers: ["X-Forwarded-For", "X-Edge-Visitor"],
-						routes: [{ handle: [{ handler: "reverse_proxy", upstreams: [{ dial: backend }] }] }],
+						routes: [{ handle: [proxyToBackend] }],
 					},
 				},
 			},
